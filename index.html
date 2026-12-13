@@ -105,9 +105,9 @@ function icon(p){
 // ---- Fuentes de datos (se consultan TODAS al tiempo y se juntan) ----
 const PROXIES=[
   ['directo',u=>u],
-  ['codetabs',u=>'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u)],
-  ['allorigins',u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)],
-  ['corsproxy',u=>'https://corsproxy.io/?url='+encodeURIComponent(u)]
+  ['codetabs',u=>'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u)+'&_='+Date.now()],
+  ['allorigins',u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)+'&_='+Date.now()],
+  ['corsproxy',u=>'https://corsproxy.io/?url='+encodeURIComponent(u)+'&_='+Date.now()]
 ];
 async function get(url,w){
   url=(w||(u=>u))(url);
@@ -117,13 +117,15 @@ async function get(url,w){
 }
 async function fromReadsb(url,w){
   const j=await get(url,w);
+  const now=j&&typeof j.now==='number'?(j.now>1e12?j.now:j.now*1000):Date.now();
   if(!j||!(j.ac||j.aircraft)) throw new Error('respuesta rara');
   return (j.ac||j.aircraft).filter(a=>a.lat!=null).map(a=>({
     hex:a.hex, cs:(a.flight||'').trim(), reg:a.r||'', type:a.t||'',
     lat:a.lat, lon:a.lon, ground:a.alt_baro==='ground',
     altM:typeof a.alt_baro==='number'?Math.round(a.alt_baro*0.3048):(typeof a.alt_geom==='number'?Math.round(a.alt_geom*0.3048):0),
     kmh:a.gs!=null?Math.round(a.gs*1.852):null, track:a.track??a.true_heading??0,
-    vr:a.baro_rate!=null?Math.round(a.baro_rate*0.3048):(a.geom_rate!=null?Math.round(a.geom_rate*0.3048):null), sq:a.squawk||''
+    vr:a.baro_rate!=null?Math.round(a.baro_rate*0.3048):(a.geom_rate!=null?Math.round(a.geom_rate*0.3048):null), sq:a.squawk||'',
+    ts:Math.min(Date.now(),now-((a.seen_pos??a.seen??0)*1000))
   }));
 }
 async function fromOpenSky(lat,lon,km,w){
@@ -132,7 +134,7 @@ async function fromOpenSky(lat,lon,km,w){
   return (j.states||[]).filter(s=>s[6]!=null).map(s=>({
     hex:s[0], cs:(s[1]||'').trim(), reg:'', type:'', lat:s[6], lon:s[5], ground:s[8],
     altM:Math.round(s[7]||s[13]||0), kmh:s[9]!=null?Math.round(s[9]*3.6):null, track:s[10]||0,
-    vr:s[11]!=null?Math.round(s[11]):null, sq:s[14]||''
+    vr:s[11]!=null?Math.round(s[11]):null, sq:s[14]||'', ts:s[3]?Math.min(Date.now(),s[3]*1000):Date.now()
   }));
 }
 const pt=h=>(la,lo,nm)=>`${h}/${la.toFixed(4)}/${lo.toFixed(4)}/${nm}`;
@@ -157,6 +159,19 @@ async function trySource(S,lat,lon,km){
   throw new Error(S[0]+': '+last);
 }
 
+// Mueve el avión suavemente entre una lectura y otra (según velocidad y rumbo)
+function predict(p){
+  if(p.ground||!p.kmh||p.kmh<40||!p.ts) return [p.lat,p.lon];
+  const sec=Math.max(0,Math.min(45,(Date.now()-p.ts)/1000));
+  const km=p.kmh/3600*sec, b=(p.track||0)*Math.PI/180;
+  const dLat=km*Math.cos(b)/111.32, dLon=km*Math.sin(b)/(111.32*Math.cos(p.lat*Math.PI/180));
+  return [p.lat+dLat,p.lon+dLon];
+}
+setInterval(()=>{
+  for(const h in markers){ const p=planes[h]; if(p) markers[h].setLatLng(predict(p)); }
+  if(sel&&trailLine&&planes[sel]) trailLine.setLatLngs([...(trails[sel]||[]),predict(planes[sel])]);
+},500);
+
 let busy=false, firstLoad=true;
 async function load(){
   if(busy) return; busy=true;
@@ -179,6 +194,7 @@ async function load2(){
     const h=(p.hex||'').toLowerCase().replace(/^~/,''); if(!h) continue; p.hex=h;
     const m=merged[h];
     if(!m){ merged[h]=p; continue; }
+    if((p.ts||0)>(m.ts||0)){ for(const k of ['lat','lon','altM','kmh','track','vr','ground','ts']) if(p[k]!=null) m[k]=p[k]; }
     for(const k of ['cs','reg','type','sq']) if(!m[k]&&p[k]) m[k]=p[k];
     if(m.kmh==null) m.kmh=p.kmh; if(m.vr==null) m.vr=p.vr;
   }
@@ -187,8 +203,9 @@ async function load2(){
   const seen={};
   for(const p of list){
     seen[p.hex]=1; planes[p.hex]=p;
-    const ll=[p.lat,p.lon];
-    (trails[p.hex]=trails[p.hex]||[]).push(ll);
+    const ll=predict(p);
+    const tr=(trails[p.hex]=trails[p.hex]||[]), lt=tr[tr.length-1];
+    if(!lt||lt[0]!==p.lat||lt[1]!==p.lon) tr.push([p.lat,p.lon]);
     if(trails[p.hex].length>40) trails[p.hex].shift();
     const hide=!showGround&&p.ground;
     if(hide){ if(markers[p.hex]){map.removeLayer(markers[p.hex]);delete markers[p.hex];} continue; }
@@ -222,7 +239,7 @@ function render(){
     const p=planes[sel]; getRoute(p.cs);
     const R=routes[p.cs], al=(R&&R.al)||airline(p.cs);
     const rt=R===undefined||R===null?'Buscando ruta…':(R?'':'Ruta desconocida');
-    if(trailLine) trailLine.setLatLngs(trails[sel]||[]);
+    if(trailLine) trailLine.setLatLngs([...(trails[sel]||[]),predict(p)]);
     $('det').style.display='block'; $('list').style.display='none';
     const vr=p.vr==null?'—':(p.vr>2?'Subiendo':p.vr<-2?'Bajando':'Nivelado');
     $('det').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:start;gap:8px">
@@ -235,7 +252,7 @@ function render(){
         <div><small>Altura</small><strong>${p.ground?'En tierra':p.altM.toLocaleString('es-CO')+' m'}</strong></div>
         <div><small>Velocidad</small><strong>${p.kmh??'—'} km/h</strong></div>
         <div><small>Rumbo</small><strong>${Math.round(p.track)}°</strong></div>
-        <div><small>Distancia</small><strong>${dist(ref,[p.lat,p.lon]).toFixed(1)} km</strong></div>
+        <div><small>Distancia</small><strong>${dist(ref,predict(p)).toFixed(1)} km</strong></div>
         <div><small>Estado</small><strong>${vr}</strong></div>
         <div><small>Squawk</small><strong>${esc(p.sq||'—')}</strong></div>
       </div>
@@ -244,7 +261,7 @@ function render(){
     return;
   }
   $('det').style.display='none'; $('list').style.display='block';
-  const arr=Object.values(planes).filter(p=>markers[p.hex]).map(p=>({p,d:dist(ref,[p.lat,p.lon])})).sort((a,b)=>a.d-b.d);
+  const arr=Object.values(planes).filter(p=>markers[p.hex]).map(p=>({p,d:dist(ref,predict(p))})).sort((a,b)=>a.d-b.d);
   if(!arr.length){ $('list').innerHTML='<div id="msg">No hay aviones en este radio ahora mismo.</div>'; return; }
   arr.slice(0,12).forEach(({p})=>getRoute(p.cs));
   $('list').innerHTML=arr.map(({p,d})=>`<div class="row${d<8&&!p.ground?' near':''}" data-h="${esc(p.hex)}">
@@ -282,7 +299,7 @@ $('btnMe').onclick=()=>{
 };
 
 load();
-setInterval(load,10000);
+setInterval(load,6000);
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
