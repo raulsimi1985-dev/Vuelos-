@@ -87,8 +87,16 @@ function icon(p){
 }
 
 // ---- Fuentes de datos (se prueban en orden) ----
+let wrap=u=>u;
+const PROXIES=[
+  ['directo',u=>u],
+  ['codetabs',u=>'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u)],
+  ['allorigins',u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)],
+  ['corsproxy',u=>'https://corsproxy.io/?url='+encodeURIComponent(u)]
+];
 async function get(url){
-  const c=new AbortController(); const t=setTimeout(()=>c.abort(),7000);
+  url=wrap(url);
+  const c=new AbortController(); const t=setTimeout(()=>c.abort(),6000);
   try{ const r=await fetch(url,{cache:'no-store',signal:c.signal}); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
   finally{ clearTimeout(t); }
 }
@@ -120,17 +128,26 @@ const SOURCES=[
   ['adsb.one',(a,b,c)=>fromReadsb(pt('https://api.adsb.one/v2/point'),a,b,c)],
   ['airplanes.live',(a,b,c)=>fromReadsb(pt('https://api.airplanes.live/v2/point'),a,b,c)]
 ];
-let srcIdx=0;
+let srcIdx=0; try{srcIdx=+localStorage.getItem('radarSrc')||0}catch(e){}
 
+let busy=false;
 async function load(){
+  if(busy) return; busy=true;
+  try{ await load2(); } finally{ busy=false; }
+}
+async function load2(){
   const km=+$('rad').value;
   let list=null, used='', errs=[];
-  for(let i=0;i<SOURCES.length && !list;i++){
-    const k=(srcIdx+i)%SOURCES.length;
-    try{ list=await SOURCES[k][1](center[0],center[1],km); used=SOURCES[k][0]; srcIdx=k; }
-    catch(e){ errs.push(SOURCES[k][0]+': '+(e.name==='AbortError'?'no respondió':(e.message||'bloqueado'))); }
+  const N=SOURCES.length*PROXIES.length;
+  for(let i=0;i<N && !list;i++){
+    const k=(srcIdx+i)%N, S=SOURCES[k%SOURCES.length], P=PROXIES[Math.floor(k/SOURCES.length)];
+    wrap=P[1];
+    try{ list=await S[1](center[0],center[1],km); used=S[0]+(P[0]==='directo'?'':' vía '+P[0]); srcIdx=k; }
+    catch(e){ errs.push(S[0]+' ('+P[0]+'): '+(e.name==='AbortError'?'no respondió':(e.message||'bloqueado'))); }
+    if(!list && i%5===4) $('st').textContent='Probando fuentes… ('+(i+1)+'/'+N+')';
   }
   if(!list){ $('st').textContent='Sin datos. Reintentando…'; $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+errs.map(esc).join('<br>')+'</div>'; return; }
+  try{localStorage.setItem('radarSrc',srcIdx)}catch(e){}
   list=list.filter(p=>dist(center,[p.lat,p.lon])<=km);
   const seen={};
   for(const p of list){
