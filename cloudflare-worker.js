@@ -1,4 +1,4 @@
-const OK = ['api.airplanes.live','api.adsb.lol','opendata.adsb.fi','api.adsb.one','opensky-network.org','api.adsbdb.com'];
+const OK = ['api.airplanes.live','api.adsb.lol','opendata.adsb.fi','api.adsb.one','opensky-network.org','api.adsbdb.com','gtfs.transmilenio.gov.co'];
 export default {
   async fetch(req) {
     const q = new URL(req.url).searchParams;
@@ -7,7 +7,11 @@ export default {
     const get = async url => { const r = await fetch(url, {headers:{'User-Agent':'Mozilla/5.0 radar-raul','Accept':'application/json'}}); if (!r.ok) throw new Error('HTTP '+r.status); return r.json(); };
     try {
       const u = q.get('u');
-      if (u) { if (!OK.includes(new URL(u).hostname)) return out({error:'no permitido'}, 403); return out(await get(u)); }
+      if (u) {
+        if (!OK.includes(new URL(u).hostname)) return out({error:'no permitido'}, 403);
+        const r = await fetch(u, {headers:{'User-Agent':'Mozilla/5.0 radar-raul'}, cf:{cacheTtl:10, cacheEverything:true}});
+        return new Response(r.body, {status:r.status, headers:{'Access-Control-Allow-Origin':'*','Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Cache-Control':'no-store'}});
+      }
       if (q.get('ruta')) return out(await get('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(q.get('ruta'))));
       const la = (+q.get('lat')).toFixed(4), lo = (+q.get('lon')).toFixed(4), nm = Math.max(5, Math.min(250, +q.get('nm') || 43));
       const src = [['airplanes.live',`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`],['adsb.lol',`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`],['adsb.fi',`https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`],['adsb.one',`https://api.adsb.one/v2/point/${la}/${lo}/${nm}`]];
