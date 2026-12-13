@@ -158,7 +158,8 @@ async function trySource(S,lat,lon,km){
   catch(e){ throw new Error(S[0]+': bloqueada en todos los caminos'); }
 }
 // Servidor propio (cuando la app está en Vercel): sin bloqueos del navegador
-const API='api/aviones'; let apiOk=true;
+// En Netlify usa su propio servidor; desde GitHub Pages usa el de Netlify
+const API=location.hostname.endsWith('netlify.app')?'api/aviones':'https://vuelos-16rg.netlify.app/api/aviones'; let apiOk=true, apiFails=0;
 async function fromServer(lat,lon,km){
   const j=await get(`${API}?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&nm=${nmOf(km)}&_=${Date.now()}`);
   if(!j||!Array.isArray(j.ac)) throw new Error('sin servidor');
@@ -186,15 +187,15 @@ async function load(){
 }
 async function load2(){
   const km=+$('rad').value, c=center.slice();
-  if(firstLoad) $('st').textContent='Buscando aviones… (v7)';
+  if(firstLoad) $('st').textContent='Buscando aviones… (v8)';
   let res=null, ok=[];
-  if(apiOk){ try{ ok=[await fromServer(c[0],c[1],km)]; }catch(e){ apiOk=false; } }
+  if(apiOk){ try{ ok=[await fromServer(c[0],c[1],km)]; apiFails=0; }catch(e){ if(++apiFails>=5) apiOk=false; } }
   if(!ok.length){
     res=await Promise.allSettled(SOURCES.map(S=>trySource(S,c[0],c[1],km)));
     ok=res.filter(r=>r.status==='fulfilled').map(r=>r.value);
   }
   if(!ok.length){
-    $('st').textContent='Sin datos (v7). Reintentando…';
+    $('st').textContent='Sin datos (v8). Reintentando…';
     $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+res.map(r=>esc(r.reason&&r.reason.message)).join('<br>')+'</div>';
     return;
   }
@@ -227,7 +228,7 @@ async function load2(){
   for(const h in markers) if(!seen[h]){ map.removeLayer(markers[h]); delete markers[h]; }
   for(const h in planes) if(!seen[h]){ delete planes[h]; delete trails[h]; }
   const n=Object.keys(markers).length;
-  $('st').textContent=`v7 · ${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used.length?used.join(', '):ok.length+' fuentes sin aviones'}`;
+  $('st').textContent=`v8 · ${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used.length?used.join(', '):ok.length+' fuentes sin aviones'}`;
   if(sel && !planes[sel]) select(null);
   render();
 }
