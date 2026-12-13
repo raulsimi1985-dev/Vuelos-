@@ -105,6 +105,7 @@ function icon(p){
 
 // ---- Fuentes de datos (se consultan TODAS al tiempo y se juntan) ----
 const PROXIES=[
+  ['radar',u=>'https://radar.raul-dd4.workers.dev/?u='+encodeURIComponent(u)],
   ['directo',u=>u],
   ['codetabs',u=>'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u)+'&_='+Date.now()],
   ['allorigins',u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)+'&_='+Date.now()],
@@ -187,7 +188,7 @@ async function load(){
 }
 async function load2(){
   const km=+$('rad').value, c=center.slice();
-  if(firstLoad) $('st').textContent='Buscando aviones… (v9)';
+  if(firstLoad) $('st').textContent='Buscando aviones… (v10)';
   let res=null, ok=[];
   if(apiOk){ try{ ok=[await fromServer(c[0],c[1],km)]; apiFails=0; }catch(e){ if(++apiFails>=20) apiOk=false; } }
   if(!ok.length){
@@ -195,7 +196,7 @@ async function load2(){
     ok=res.filter(r=>r.status==='fulfilled').map(r=>r.value);
   }
   if(!ok.length){
-    $('st').textContent='Sin datos (v9). Reintentando…';
+    $('st').textContent='Sin datos (v10). Reintentando…';
     $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+res.map(r=>esc(r.reason&&r.reason.message)).join('<br>')+'</div>';
     return;
   }
@@ -228,7 +229,7 @@ async function load2(){
   for(const h in markers) if(!seen[h]){ map.removeLayer(markers[h]); delete markers[h]; }
   for(const h in planes) if(!seen[h]){ delete planes[h]; delete trails[h]; }
   const n=Object.keys(markers).length;
-  $('st').textContent=`v9 · ${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used.length?used.join(', '):ok.length+' fuentes sin aviones'}`;
+  $('st').textContent=`v10 · ${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used.length?used.join(', '):ok.length+' fuentes sin aviones'}`;
   if(sel && !planes[sel]) select(null);
   render();
 }
