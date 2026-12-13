@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Radar de aviones</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0d1620">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 :root{--bg:#0d1620;--panel:#14212d;--ink:#e8eef3;--mut:#8ea1b2;--acc:#ffb020;--sel:#3fd0ff;--line:#22323f}
@@ -220,6 +224,7 @@ $('btnMe').onclick=()=>{
 
 load();
 setInterval(load,8000);
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
 </body>
