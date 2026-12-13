@@ -64,7 +64,8 @@ let center=ELDORADO.slice(), me=null, showGround=true, alertOn=false, sel=null;
 let planes={}, markers={}, trails={}, warned={};
 
 const map=L.map('map',{zoomControl:false,attributionControl:true}).setView(ELDORADO,9);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:18,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxZoom:16,attribution:'© Esri, OpenStreetMap'}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{maxZoom:16}).addTo(map);
 const ring=L.circle(center,{radius:80000,color:'#3fd0ff',weight:1,fill:false,dashArray:'4 6'}).addTo(map);
 let meMark=null;
 
@@ -82,12 +83,15 @@ function icon(p){
 }
 
 // ---- Fuentes de datos (se prueban en orden) ----
+async function get(url){
+  const c=new AbortController(); const t=setTimeout(()=>c.abort(),7000);
+  try{ const r=await fetch(url,{cache:'no-store',signal:c.signal}); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
+  finally{ clearTimeout(t); }
+}
 async function fromReadsb(base,lat,lon,km){
   const nm=Math.min(250,Math.round(km/1.852));
-  const r=await fetch(`${base}/${lat.toFixed(4)}/${lon.toFixed(4)}/${nm}`,{cache:'no-store'});
-  if(!r.ok) throw new Error(r.status);
-  const j=await r.json();
-  return (j.ac||[]).filter(a=>a.lat!=null).map(a=>({
+  const j=await get(base(lat,lon,nm));
+  return (j.ac||j.aircraft||[]).filter(a=>a.lat!=null).map(a=>({
     hex:a.hex, cs:(a.flight||'').trim(), reg:a.r||'', type:a.t||'',
     lat:a.lat, lon:a.lon, ground:a.alt_baro==='ground',
     altM:typeof a.alt_baro==='number'?Math.round(a.alt_baro*0.3048):(typeof a.alt_geom==='number'?Math.round(a.alt_geom*0.3048):0),
@@ -97,30 +101,32 @@ async function fromReadsb(base,lat,lon,km){
 }
 async function fromOpenSky(lat,lon,km){
   const d=km/111, dl=d/Math.cos(lat*Math.PI/180);
-  const r=await fetch(`https://opensky-network.org/api/states/all?lamin=${lat-d}&lomin=${lon-dl}&lamax=${lat+d}&lomax=${lon+dl}`,{cache:'no-store'});
-  if(!r.ok) throw new Error(r.status);
-  const j=await r.json();
+  const j=await get(`https://opensky-network.org/api/states/all?lamin=${(lat-d).toFixed(3)}&lomin=${(lon-dl).toFixed(3)}&lamax=${(lat+d).toFixed(3)}&lomax=${(lon+dl).toFixed(3)}`);
   return (j.states||[]).filter(s=>s[6]!=null).map(s=>({
     hex:s[0], cs:(s[1]||'').trim(), reg:'', type:'', lat:s[6], lon:s[5], ground:s[8],
     altM:Math.round(s[7]||s[13]||0), kmh:s[9]!=null?Math.round(s[9]*3.6):null, track:s[10]||0,
     vr:s[11]!=null?Math.round(s[11]):null, sq:s[14]||''
   }));
 }
+const pt=h=>(la,lo,nm)=>`${h}/${la.toFixed(4)}/${lo.toFixed(4)}/${nm}`;
 const SOURCES=[
-  ['adsb.lol',(a,b,c)=>fromReadsb('https://api.adsb.lol/v2/point',a,b,c)],
-  ['airplanes.live',(a,b,c)=>fromReadsb('https://api.airplanes.live/v2/point',a,b,c)],
-  ['OpenSky',fromOpenSky]
+  ['OpenSky',fromOpenSky],
+  ['adsb.fi',(a,b,c)=>fromReadsb((la,lo,nm)=>`https://opendata.adsb.fi/api/v2/lat/${la.toFixed(4)}/lon/${lo.toFixed(4)}/dist/${nm}`,a,b,c)],
+  ['adsb.lol',(a,b,c)=>fromReadsb(pt('https://api.adsb.lol/v2/point'),a,b,c)],
+  ['adsb.one',(a,b,c)=>fromReadsb(pt('https://api.adsb.one/v2/point'),a,b,c)],
+  ['airplanes.live',(a,b,c)=>fromReadsb(pt('https://api.airplanes.live/v2/point'),a,b,c)]
 ];
 let srcIdx=0;
 
 async function load(){
   const km=+$('rad').value;
-  let list=null, used='';
+  let list=null, used='', errs=[];
   for(let i=0;i<SOURCES.length && !list;i++){
     const k=(srcIdx+i)%SOURCES.length;
-    try{ list=await SOURCES[k][1](center[0],center[1],km); used=SOURCES[k][0]; srcIdx=k; }catch(e){}
+    try{ list=await SOURCES[k][1](center[0],center[1],km); used=SOURCES[k][0]; srcIdx=k; }
+    catch(e){ errs.push(SOURCES[k][0]+': '+(e.name==='AbortError'?'no respondió':(e.message||'bloqueado'))); }
   }
-  if(!list){ $('st').textContent='Sin conexión con las fuentes. Reintentando…'; return; }
+  if(!list){ $('st').textContent='Sin datos. Reintentando…'; $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+errs.map(esc).join('<br>')+'</div>'; return; }
   list=list.filter(p=>dist(center,[p.lat,p.lon])<=km);
   const seen={};
   for(const p of list){
