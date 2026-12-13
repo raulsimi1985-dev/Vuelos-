@@ -102,8 +102,7 @@ function icon(p){
     html:`<svg width="${s}" height="${s}" viewBox="0 0 24 24" style="transform:rotate(${p.track||0}deg)"><path fill="${c}" stroke="#000" stroke-width=".6" d="M12 1.5c.8 0 1.3.9 1.3 2v5.6l8.2 4.8v2l-8.2-2.4v4.6l2.4 1.8v1.6L12 20.4l-3.7 1.1v-1.6l2.4-1.8v-4.6L2.5 15.9v-2l8.2-4.8V3.5c0-1.1.5-2 1.3-2z"/></svg>`});
 }
 
-// ---- Fuentes de datos (se prueban en orden) ----
-let wrap=u=>u;
+// ---- Fuentes de datos (se consultan TODAS al tiempo y se juntan) ----
 const PROXIES=[
   ['directo',u=>u],
   ['codetabs',u=>'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u)],
@@ -111,25 +110,25 @@ const PROXIES=[
   ['corsproxy',u=>'https://corsproxy.io/?url='+encodeURIComponent(u)]
 ];
 async function get(url,w){
-  url=(w||wrap)(url);
-  const c=new AbortController(); const t=setTimeout(()=>c.abort(),6000);
+  url=(w||(u=>u))(url);
+  const c=new AbortController(); const t=setTimeout(()=>c.abort(),7000);
   try{ const r=await fetch(url,{cache:'no-store',signal:c.signal}); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
   finally{ clearTimeout(t); }
 }
-async function fromReadsb(base,lat,lon,km){
-  const nm=Math.min(250,Math.round(km/1.852));
-  const j=await get(base(lat,lon,nm));
-  return (j.ac||j.aircraft||[]).filter(a=>a.lat!=null).map(a=>({
+async function fromReadsb(url,w){
+  const j=await get(url,w);
+  if(!j||!(j.ac||j.aircraft)) throw new Error('respuesta rara');
+  return (j.ac||j.aircraft).filter(a=>a.lat!=null).map(a=>({
     hex:a.hex, cs:(a.flight||'').trim(), reg:a.r||'', type:a.t||'',
     lat:a.lat, lon:a.lon, ground:a.alt_baro==='ground',
     altM:typeof a.alt_baro==='number'?Math.round(a.alt_baro*0.3048):(typeof a.alt_geom==='number'?Math.round(a.alt_geom*0.3048):0),
     kmh:a.gs!=null?Math.round(a.gs*1.852):null, track:a.track??a.true_heading??0,
-    vr:a.baro_rate!=null?Math.round(a.baro_rate*0.3048):null, sq:a.squawk||''
+    vr:a.baro_rate!=null?Math.round(a.baro_rate*0.3048):(a.geom_rate!=null?Math.round(a.geom_rate*0.3048):null), sq:a.squawk||''
   }));
 }
-async function fromOpenSky(lat,lon,km){
+async function fromOpenSky(lat,lon,km,w){
   const d=km/111, dl=d/Math.cos(lat*Math.PI/180);
-  const j=await get(`https://opensky-network.org/api/states/all?lamin=${(lat-d).toFixed(3)}&lomin=${(lon-dl).toFixed(3)}&lamax=${(lat+d).toFixed(3)}&lomax=${(lon+dl).toFixed(3)}`);
+  const j=await get(`https://opensky-network.org/api/states/all?lamin=${(lat-d).toFixed(3)}&lomin=${(lon-dl).toFixed(3)}&lamax=${(lat+d).toFixed(3)}&lomax=${(lon+dl).toFixed(3)}`,w);
   return (j.states||[]).filter(s=>s[6]!=null).map(s=>({
     hex:s[0], cs:(s[1]||'').trim(), reg:'', type:'', lat:s[6], lon:s[5], ground:s[8],
     altM:Math.round(s[7]||s[13]||0), kmh:s[9]!=null?Math.round(s[9]*3.6):null, track:s[10]||0,
@@ -137,34 +136,54 @@ async function fromOpenSky(lat,lon,km){
   }));
 }
 const pt=h=>(la,lo,nm)=>`${h}/${la.toFixed(4)}/${lo.toFixed(4)}/${nm}`;
+const nmOf=km=>Math.min(250,Math.max(5,Math.round(km/1.852)));
+// Las de la red ADS-B (las que mejor ven Bogotá) van primero; OpenSky al final
 const SOURCES=[
-  ['OpenSky',fromOpenSky],
-  ['adsb.fi',(a,b,c)=>fromReadsb((la,lo,nm)=>`https://opendata.adsb.fi/api/v2/lat/${la.toFixed(4)}/lon/${lo.toFixed(4)}/dist/${nm}`,a,b,c)],
-  ['adsb.lol',(a,b,c)=>fromReadsb(pt('https://api.adsb.lol/v2/point'),a,b,c)],
-  ['adsb.one',(a,b,c)=>fromReadsb(pt('https://api.adsb.one/v2/point'),a,b,c)],
-  ['airplanes.live',(a,b,c)=>fromReadsb(pt('https://api.airplanes.live/v2/point'),a,b,c)]
+  ['airplanes.live',(la,lo,km,w)=>fromReadsb(pt('https://api.airplanes.live/v2/point')(la,lo,nmOf(km)),w)],
+  ['adsb.lol',(la,lo,km,w)=>fromReadsb(pt('https://api.adsb.lol/v2/point')(la,lo,nmOf(km)),w)],
+  ['adsb.fi',(la,lo,km,w)=>fromReadsb(`https://opendata.adsb.fi/api/v2/lat/${la.toFixed(4)}/lon/${lo.toFixed(4)}/dist/${nmOf(km)}`,w)],
+  ['adsb.one',(la,lo,km,w)=>fromReadsb(pt('https://api.adsb.one/v2/point')(la,lo,nmOf(km)),w)],
+  ['OpenSky',fromOpenSky]
 ];
-let srcIdx=0; try{srcIdx=+localStorage.getItem('radarSrc')||0}catch(e){}
+// Recuerda qué camino (directo o proxy) le funcionó a cada fuente
+const okWay={}; try{Object.assign(okWay,JSON.parse(localStorage.getItem('radarWays')||'{}'))}catch(e){}
+async function trySource(S,lat,lon,km){
+  const order=PROXIES.slice().sort((a,b)=>(b[0]===okWay[S[0]])-(a[0]===okWay[S[0]]));
+  let last='';
+  for(const P of order){
+    try{ const l=await S[1](lat,lon,km,P[1]); okWay[S[0]]=P[0]; return {name:S[0]+(P[0]==='directo'?'':' vía '+P[0]),list:l}; }
+    catch(e){ last=e.name==='AbortError'?'no respondió':(e.message||'bloqueado'); }
+  }
+  throw new Error(S[0]+': '+last);
+}
 
-let busy=false;
+let busy=false, firstLoad=true;
 async function load(){
   if(busy) return; busy=true;
-  try{ await load2(); } finally{ busy=false; }
+  try{ await load2(); } finally{ busy=false; firstLoad=false; }
 }
 async function load2(){
-  const km=+$('rad').value;
-  let list=null, used='', errs=[];
-  const N=SOURCES.length*PROXIES.length;
-  for(let i=0;i<N && !list;i++){
-    const k=(srcIdx+i)%N, S=SOURCES[k%SOURCES.length], P=PROXIES[Math.floor(k/SOURCES.length)];
-    wrap=P[1];
-    try{ list=await S[1](center[0],center[1],km); used=S[0]+(P[0]==='directo'?'':' vía '+P[0]); srcIdx=k; }
-    catch(e){ errs.push(S[0]+' ('+P[0]+'): '+(e.name==='AbortError'?'no respondió':(e.message||'bloqueado'))); }
-    if(!list && i%5===4) $('st').textContent='Probando fuentes… ('+(i+1)+'/'+N+')';
+  const km=+$('rad').value, c=center.slice();
+  if(firstLoad) $('st').textContent='Buscando en '+SOURCES.length+' fuentes…';
+  const res=await Promise.allSettled(SOURCES.map(S=>trySource(S,c[0],c[1],km)));
+  const ok=res.filter(r=>r.status==='fulfilled').map(r=>r.value);
+  if(!ok.length){
+    $('st').textContent='Sin datos. Reintentando…';
+    $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+res.map(r=>esc(r.reason&&r.reason.message)).join('<br>')+'</div>';
+    return;
   }
-  if(!list){ $('st').textContent='Sin datos. Reintentando…'; $('list').innerHTML='<div id="msg">Ninguna fuente respondió:<br>'+errs.map(esc).join('<br>')+'</div>'; return; }
-  try{localStorage.setItem('radarSrc',srcIdx)}catch(e){}
-  list=list.filter(p=>dist(center,[p.lat,p.lon])<=km);
+  try{localStorage.setItem('radarWays',JSON.stringify(okWay))}catch(e){}
+  // Juntar todas las fuentes: un avión por código hex, completando datos que falten
+  const merged={};
+  for(const r of ok) for(const p of r.list){
+    const h=(p.hex||'').toLowerCase().replace(/^~/,''); if(!h) continue; p.hex=h;
+    const m=merged[h];
+    if(!m){ merged[h]=p; continue; }
+    for(const k of ['cs','reg','type','sq']) if(!m[k]&&p[k]) m[k]=p[k];
+    if(m.kmh==null) m.kmh=p.kmh; if(m.vr==null) m.vr=p.vr;
+  }
+  const used=ok.filter(r=>r.list.length).map(r=>r.name);
+  let list=Object.values(merged).filter(p=>dist(c,[p.lat,p.lon])<=km);
   const seen={};
   for(const p of list){
     seen[p.hex]=1; planes[p.hex]=p;
@@ -177,9 +196,10 @@ async function load2(){
     else { markers[p.hex]=L.marker(ll,{icon:icon(p)}).addTo(map).on('click',()=>select(p.hex)); }
     checkNear(p);
   }
-  for(const h in markers) if(!seen[h]){ map.removeLayer(markers[h]); delete markers[h]; delete planes[h]; delete trails[h]; }
+  for(const h in markers) if(!seen[h]){ map.removeLayer(markers[h]); delete markers[h]; }
+  for(const h in planes) if(!seen[h]){ delete planes[h]; delete trails[h]; }
   const n=Object.keys(markers).length;
-  $('st').textContent=`${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used}`;
+  $('st').textContent=`${n} avión${n===1?'':'es'} · ${new Date().toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit',second:'2-digit'})} · ${used.length?used.join(', '):ok.length+' fuentes sin aviones'}`;
   if(sel && !planes[sel]) select(null);
   render();
 }
@@ -262,7 +282,7 @@ $('btnMe').onclick=()=>{
 };
 
 load();
-setInterval(load,8000);
+setInterval(load,10000);
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
