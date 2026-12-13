@@ -34,6 +34,7 @@ button.on{background:var(--acc);color:#111;border-color:var(--acc)}
 #msg{color:var(--mut);padding:14px;text-align:center}
 .plane svg{filter:drop-shadow(0 1px 2px #000)}
 .leaflet-control-attribution{font-size:10px}
+.dark-tiles{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.6)}
 </style>
 </head>
 <body>
@@ -67,9 +68,8 @@ const AIRLINES={AVA:'Avianca',LAN:'LATAM',LNC:'LATAM Colombia',ARE:'LATAM Colomb
 let center=ELDORADO.slice(), me=null, showGround=true, alertOn=false, sel=null;
 let planes={}, markers={}, trails={}, warned={};
 
-const map=L.map('map',{zoomControl:false,attributionControl:true}).setView(ELDORADO,9);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxZoom:16,attribution:'© Esri, OpenStreetMap'}).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{maxZoom:16}).addTo(map);
+const map=L.map('map',{zoomControl:false,attributionControl:true,maxZoom:19}).setView(ELDORADO,9);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,className:'dark-tiles',attribution:'© OpenStreetMap'}).addTo(map);
 const ring=L.circle(center,{radius:80000,color:'#3fd0ff',weight:1,fill:false,dashArray:'4 6'}).addTo(map);
 let meMark=null;
 
@@ -77,6 +77,22 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function dist(a,b){const R=6371,r=x=>x*Math.PI/180;const dl=r(b[0]-a[0]),dn=r(b[1]-a[1]);const h=Math.sin(dl/2)**2+Math.cos(r(a[0]))*Math.cos(r(b[0]))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+const routes={};
+function place(a){ if(!a) return ''; const c=a.municipality||a.name||''; return c+(a.iata_code?' ('+a.iata_code+')':''); }
+async function getRoute(cs){
+  if(!cs||routes[cs]!==undefined) return;
+  routes[cs]=null;
+  for(const P of PROXIES){
+    try{
+      const j=await get('https://api.adsbdb.com/v0/callsign/'+encodeURIComponent(cs),P[1]);
+      const f=j&&j.response&&j.response.flightroute;
+      routes[cs]=f?{from:place(f.origin),to:place(f.destination),al:f.airline&&f.airline.name||''}:false;
+      render(); return;
+    }catch(e){}
+  }
+  delete routes[cs];
+}
+function routeTxt(cs){const r=routes[cs]; if(r===undefined||r===null) return ''; if(!r) return 'Ruta desconocida'; return (r.from||'?')+' → '+(r.to||'?');}
 function airline(cs){return AIRLINES[(cs||'').slice(0,3)]||''}
 
 function icon(p){
@@ -94,8 +110,8 @@ const PROXIES=[
   ['allorigins',u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)],
   ['corsproxy',u=>'https://corsproxy.io/?url='+encodeURIComponent(u)]
 ];
-async function get(url){
-  url=wrap(url);
+async function get(url,w){
+  url=(w||wrap)(url);
   const c=new AbortController(); const t=setTimeout(()=>c.abort(),6000);
   try{ const r=await fetch(url,{cache:'no-store',signal:c.signal}); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
   finally{ clearTimeout(t); }
@@ -183,13 +199,18 @@ function select(h){
 function render(){
   const ref=me||center;
   if(sel&&planes[sel]){
-    const p=planes[sel], al=airline(p.cs);
+    const p=planes[sel]; getRoute(p.cs);
+    const R=routes[p.cs], al=(R&&R.al)||airline(p.cs);
+    const rt=R===undefined||R===null?'Buscando ruta…':(R?'':'Ruta desconocida');
     if(trailLine) trailLine.setLatLngs(trails[sel]||[]);
     $('det').style.display='block'; $('list').style.display='none';
     const vr=p.vr==null?'—':(p.vr>2?'Subiendo':p.vr<-2?'Bajando':'Nivelado');
     $('det').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:start;gap:8px">
       <div><h2>${esc(p.cs||p.reg||p.hex.toUpperCase())}</h2><span style="color:var(--mut)">${esc(al||'Aerolínea desconocida')}${p.type?' · '+esc(p.type):''}${p.reg?' · '+esc(p.reg):''}</span></div>
       <button id="close">Cerrar</button></div>
+      <div style="background:var(--bg);border-radius:10px;padding:10px;margin-top:10px">
+        ${R?`<small style="color:var(--mut)">Viene de</small><div style="font-size:16px">${esc(R.from||'?')}</div><small style="color:var(--mut)">Va para</small><div style="font-size:19px;font-weight:700;color:var(--acc)">${esc(R.to||'?')}</div>`:`<span style="color:var(--mut)">${rt}</span>`}
+      </div>
       <div class="g">
         <div><small>Altura</small><strong>${p.ground?'En tierra':p.altM.toLocaleString('es-CO')+' m'}</strong></div>
         <div><small>Velocidad</small><strong>${p.kmh??'—'} km/h</strong></div>
@@ -198,16 +219,17 @@ function render(){
         <div><small>Estado</small><strong>${vr}</strong></div>
         <div><small>Squawk</small><strong>${esc(p.sq||'—')}</strong></div>
       </div>
-      ${p.cs?`<a style="color:var(--sel)" href="https://www.flightradar24.com/${encodeURIComponent(p.cs)}" target="_blank" rel="noopener">Ver origen y destino en Flightradar24</a>`:''}`;
+      ${p.cs?`<a style="color:var(--sel)" href="https://www.flightradar24.com/${encodeURIComponent(p.cs)}" target="_blank" rel="noopener">Ver en Flightradar24</a>`:''}`;
     $('close').onclick=()=>select(null);
     return;
   }
   $('det').style.display='none'; $('list').style.display='block';
   const arr=Object.values(planes).filter(p=>markers[p.hex]).map(p=>({p,d:dist(ref,[p.lat,p.lon])})).sort((a,b)=>a.d-b.d);
   if(!arr.length){ $('list').innerHTML='<div id="msg">No hay aviones en este radio ahora mismo.</div>'; return; }
+  arr.slice(0,12).forEach(({p})=>getRoute(p.cs));
   $('list').innerHTML=arr.map(({p,d})=>`<div class="row${d<8&&!p.ground?' near':''}" data-h="${esc(p.hex)}">
     <b>${esc(p.cs||p.reg||p.hex.toUpperCase())}</b><span class="r">${d.toFixed(1)} km</span>
-    <span>${esc(airline(p.cs)||'—')}${p.type?' · '+esc(p.type):''}</span><span class="r">${p.ground?'En tierra':p.altM.toLocaleString('es-CO')+' m'}</span></div>`).join('');
+    <span>${esc(routeTxt(p.cs)||airline(p.cs)||'—')}</span><span class="r">${p.ground?'En tierra':p.altM.toLocaleString('es-CO')+' m'}</span></div>`).join('');
 }
 $('list').addEventListener('click',e=>{const r=e.target.closest('.row'); if(r){select(r.dataset.h); const p=planes[r.dataset.h]; if(p) map.panTo([p.lat,p.lon]);}});
 
